@@ -1,6 +1,6 @@
 // F(+) Muhasebe — çevrimdışı çalışma için önbellek. Veri burada değil, cihazın IndexedDB'sindedir.
 // Ağ önce: internet varsa en yeni sürüm gelir, yoksa son kaydedilen sürüm açılır.
-const ONBELLEK = 'fplus-muhasebe-v1';
+const ONBELLEK = 'fplus-muhasebe-v2';
 const DOSYALAR = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(ONBELLEK).then(c => c.addAll(DOSYALAR))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
