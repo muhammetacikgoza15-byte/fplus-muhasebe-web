@@ -356,6 +356,8 @@ self.FPLUS_SURUM="1.0.0-asama1-cekirdek";self.FPLUS_WASM="AGFzbQEAAAAByARKYAJ/fw
   function yeniTuz(rastgele) { const t = new Uint8Array(16); rastgele(t); return onaltilik(t); }
 
   // Kilit süresi: kurucu kararı, en çok 10 dakika (H-21).
+  // Süre tam dolduğunda da kilit gerekir (>=); sınırda gelen ilk dokunma kilidi ertelemez (Codex, PR #13).
+  function kilitGerekli(sonEtkinlik, simdi, dakika) { return simdi - sonEtkinlik >= kilitDakikasi(dakika) * 60000; }
   function kilitDakikasi(deger) { const n = Math.round(Number(deger)); return Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 10; }
 
   function yerelTarih(d) {
@@ -368,7 +370,7 @@ self.FPLUS_SURUM="1.0.0-asama1-cekirdek";self.FPLUS_WASM="AGFzbQEAAAAByARKYAJ/fw
     return 'muhasebe_yedek_' + d.getFullYear() + s(d.getMonth() + 1) + s(d.getDate()) + '_' + s(d.getHours()) + s(d.getMinutes()) + s(d.getSeconds()) + '_telefon.zip';
   }
 
-  const Cekirdek = { YEDEK_DOSYASI, GEREKLI, zipOku, zipYaz, semaDenetle, kurus, tl, ozet, pinGecerli, pinOzeti, yeniTuz, kilitDakikasi, yerelTarih, yedekAdi };
+  const Cekirdek = { YEDEK_DOSYASI, GEREKLI, zipOku, zipYaz, semaDenetle, kurus, tl, ozet, pinGecerli, pinOzeti, yeniTuz, kilitDakikasi, kilitGerekli, yerelTarih, yedekAdi };
   if (typeof module === 'object' && module.exports) module.exports = Cekirdek; else kok.Cekirdek = Cekirdek;
 })(typeof self !== 'undefined' ? self : this);
 
@@ -480,12 +482,17 @@ self.FPLUS_SURUM="1.0.0-asama1-cekirdek";self.FPLUS_WASM="AGFzbQEAAAAByARKYAJ/fw
   }
 
   function kilitle() { if (durum.kilitli) return; durum.kilitli = true; acilis(); }
-  function etkinlik() { durum.sonEtkinlik = Date.now(); }
-  ['pointerdown', 'keydown', 'touchstart'].forEach(o => addEventListener(o, etkinlik, { passive: true }));
-  setInterval(() => { if (!durum.kilitli && Date.now() - durum.sonEtkinlik > durum.kilitDk * 60000) kilitle(); }, 15000);
+  const sureDoldu = () => !durum.kilitli && C.kilitGerekli(durum.sonEtkinlik, Date.now(), durum.kilitDk);
+  // Süre dolmuşsa ilk dokunma ya da tuş önce kilitler ve alttaki işleme ulaşmaz; dolmamışsa sayacı yeniler.
+  function etkinlik(e) {
+    if (sureDoldu()) { e.preventDefault(); e.stopImmediatePropagation(); kilitle(); return; }
+    durum.sonEtkinlik = Date.now();
+  }
+  ['pointerdown', 'touchstart', 'keydown', 'click'].forEach(o => addEventListener(o, etkinlik, { capture: true, passive: false }));
+  setInterval(() => { if (sureDoldu()) kilitle(); }, 15000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      if (!durum.kilitli && Date.now() - durum.sonEtkinlik > durum.kilitDk * 60000) kilitle();
+      if (sureDoldu()) kilitle();
       surumDenetle();
     }
   });
@@ -528,13 +535,17 @@ self.FPLUS_SURUM="1.0.0-asama1-cekirdek";self.FPLUS_WASM="AGFzbQEAAAAByARKYAJ/fw
     if (!durum.db) return;
     const zip = C.zipYaz(durum.db.export(), self.fflate);
     const dosya = new File([zip], C.yedekAdi(), { type: 'application/zip' });
-    let tamam = false;
+    let tamam = false, paylasildi = false;
     try {
-      if (navigator.canShare && navigator.canShare({ files: [dosya] })) { await navigator.share({ files: [dosya], title: dosya.name }); tamam = true; }
+      if (navigator.canShare && navigator.canShare({ files: [dosya] })) { await navigator.share({ files: [dosya], title: dosya.name }); paylasildi = tamam = true; }
     } catch (e) { if (e.name === 'AbortError') return; }
-    if (!tamam) {
+    if (!paylasildi) {
+      // İndirmenin başlaması dosyanın kaydedildiği anlamına gelmez; kullanıcı onaylamadan son yedek sayılmaz (Codex, PR #13).
       const a = document.createElement('a'); a.href = URL.createObjectURL(dosya); a.download = dosya.name;
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); tamam = true;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      await new Promise(r => setTimeout(r, 300));
+      tamam = confirm('"' + dosya.name + '" kaydedildi mi?\n\nDosyayı İndirilenler klasöründe görüyorsanız Tamam\'a basın. İndirme iptal edildiyse ya da emin değilseniz Vazgeç\'e basın; hatırlatma sürer.');
+      if (!tamam) return anaEkran('Yedek kaydedilmiş sayılmadı. Dosyayı kaydettikten sonra yeniden "Yedek al"a basabilirsiniz.');
     }
     await D.yaz({ son_yedek: { zaman: Date.now(), dosya: dosya.name } });
     if (durum.meta) { durum.meta.degisiklik = 0; await D.yaz({ db_meta: durum.meta }); }
@@ -648,7 +659,7 @@ self.FPLUS_SURUM="1.0.0-asama1-cekirdek";self.FPLUS_WASM="AGFzbQEAAAAByARKYAJ/fw
     try {
       const ayar = await D.al('ayar'); durum.kilitDk = C.kilitDakikasi(ayar ? ayar.kilitDk : 10);
       if (!(await D.al('pin'))) await pinKur(); else await kilidiAc();
-      durum.kilitli = false; etkinlik();
+      durum.sonEtkinlik = Date.now(); durum.kilitli = false;
       if (!durum.SQL || !durum.db) await veriyiYukle();
       anaEkran();
     } catch (e) {
